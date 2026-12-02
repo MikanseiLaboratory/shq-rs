@@ -1,0 +1,3 @@
+# The test fixtures are binary payloads and reference pixels; never convert them.
+*.rgba binary
+*.shq binary
