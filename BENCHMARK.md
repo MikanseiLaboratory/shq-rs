@@ -33,8 +33,8 @@ gradient in SHQ2:
 Each process does a warm-up of `iters / 5` calls (at least two), then records 80 samples
 and prints the median. For 1080p the baseline, the current `std::thread::scope` build
 (`--no-default-features`) and the current Rayon build (default features) were run
-**interleaved** six times each, so 480 samples per cell; the table value is the median of
-all 480. The 720p table is three interleaved runs each, 240 samples per cell.
+**interleaved** ten times each, so 800 samples per cell; the table value is the median of
+all 800. The 720p table is three interleaved runs each, 240 samples per cell.
 
 The GPU numbers come from `examples/gpu_bench.rs`: the same 1080p size, one layout at a
 time, 80 samples per process after a warm-up, three processes. Its CPU column is the
@@ -45,16 +45,16 @@ buffer, so neither timing includes the output allocation.
 
 ## CPU: before and after
 
-1920×1080, SHQ2, milliseconds per call, median of 480 samples (p10–p90).
+1920×1080, SHQ2, milliseconds per call, median of 800 samples (p10–p90).
 
 | Path | Before `5b121a6` | After (default: Rayon) | Change |
 |---|---:|---:|---:|
-| `picture_from_rgba` (RGBA → planes) | 1.932 (1.70–2.09) | **1.216 (1.18–1.45)** | −37% |
-| `encode` Q70 | 1.525 (1.50–1.56) | **1.183 (1.15–1.21)** | −22% |
-| `encode` Q98 | 5.160 (5.00–6.11) | **4.500 (4.43–4.64)** | −13% |
-| `decode` Q70 | 1.690 (1.29–1.96) | **1.487 (1.12–1.67)** | −12% |
-| `decode` Q98 | 3.358 (2.98–4.71) | **3.164 (2.74–3.25)** | −6% |
-| `picture_to_rgba` (planes → RGBA) | — | **0.411 (0.34–0.50)** | new |
+| `picture_from_rgba` (RGBA → planes) | 1.999 (1.70–2.22) | **1.216 (1.18–1.69)** | −39% |
+| `encode` Q70 | 1.525 (1.43–1.57) | **1.183 (1.14–1.22)** | −22% |
+| `encode` Q98 | 4.996 (4.90–6.11) | **4.500 (4.34–4.64)** | −10% |
+| `decode` Q70 | 1.824 (1.29–2.06) | **1.405 (1.12–1.67)** | −23% |
+| `decode` Q98 | 3.450 (2.88–4.71) | **3.155 (2.74–3.25)** | −9% |
+| `picture_to_rgba` (planes → RGBA) | — | **0.371 (0.34–0.50)** | new |
 
 1280×720, SHQ2, median of 240 samples.
 
@@ -67,9 +67,11 @@ buffer, so neither timing includes the output allocation.
 | `decode` Q98 | 2.104 | **1.438** | −32% |
 | `picture_to_rgba` | — | **0.147** | new |
 
-The 1080p gain is smaller than the 720p gain because the extra workers are competing for
-the same frame bandwidth: at 720p the per-picture thread hand-off was a larger fraction of
-the call than the rows it shared.
+For the codec paths the 1080p gain is smaller than the 720p gain because the extra workers
+are competing for the same frame bandwidth: at 720p the per-picture thread hand-off was a
+larger fraction of the call than the rows it shared. The colour conversion scales the other
+way because its 1080p frame has enough independent rows to keep the smaller colour pool
+busy, while the 720p frame is shorter.
 
 ### Why Rayon
 
@@ -78,15 +80,15 @@ process-wide pool. The `std::thread::scope` scheduler remains compiled in (and i
 whole scheduler with `--no-default-features`); `SHQ_PARALLEL=scope` selects it in a Rayon
 build, which is how the two columns below were measured from the same binary behaviour.
 
-1920×1080, current code, 480 samples per cell.
+1920×1080, current code, 800 samples per cell.
 
 | Path | Scope | Rayon | Speed-up |
 |---|---:|---:|---:|
-| `picture_from_rgba` | 1.999 (1.76–2.49) | **1.216 (1.18–1.45)** | 1.64× |
-| `encode` Q70 | 1.525 (1.49–1.63) | **1.183 (1.15–1.21)** | 1.29× |
-| `encode` Q98 | 4.920 (4.88–5.94) | **4.500 (4.43–4.64)** | 1.09× |
-| `decode` Q70 | 1.909 (1.87–1.94) | **1.487 (1.12–1.67)** | 1.28× |
-| `decode` Q98 | 3.661 (3.40–3.96) | **3.164 (2.74–3.25)** | 1.16× |
+| `picture_from_rgba` | 1.999 (1.76–2.49) | **1.216 (1.18–1.69)** | 1.64× |
+| `encode` Q70 | 1.511 (1.48–1.63) | **1.183 (1.14–1.22)** | 1.28× |
+| `encode` Q98 | 4.878 (4.74–5.94) | **4.500 (4.34–4.64)** | 1.08× |
+| `decode` Q70 | 1.898 (1.48–1.94) | **1.405 (1.12–1.67)** | 1.35× |
+| `decode` Q98 | 3.536 (2.89–3.96) | **3.155 (2.74–3.25)** | 1.12× |
 
 Two details matter:
 

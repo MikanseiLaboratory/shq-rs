@@ -103,19 +103,19 @@ point) and times the public CPU work, including planes-to-RGBA;
 
 ### Measured performance
 
-Median of 480 samples per cell on one Windows x86-64 machine (Intel Core Ultra 9 285HX,
+Median of 800 samples per cell on one Windows x86-64 machine (Intel Core Ultra 9 285HX,
 Rust 1.99, release profile; default Rayon scheduler), interleaved with the pre-change
 build. [`BENCHMARK.md`](BENCHMARK.md) has the method, the p10–p90 ranges, the
 scope-versus-Rayon comparison, the GPU table and the equality evidence.
 
 | Case | RGBA → planes | encode | decode | planes → RGBA |
 |------|---------------|--------|--------|----------------|
-| 1920 × 1080, Q70 | 1.22 ms | 1.18 ms | 1.49 ms | 0.41 ms |
-| 1920 × 1080, Q98 | 1.22 ms | 4.50 ms | 3.16 ms | 0.41 ms |
+| 1920 × 1080, Q70 | 1.22 ms | 1.18 ms | 1.41 ms | 0.37 ms |
+| 1920 × 1080, Q98 | 1.22 ms | 4.50 ms | 3.16 ms | 0.37 ms |
 | 1280 × 720, Q70 | 0.98 ms | 0.53 ms | 0.85 ms | 0.15 ms |
 
-Against the previous commit's scoped-thread scheduler, 1080p improves by 37% for the
-RGBA-to-plane conversion, 22% for Q70 encode, 13% for Q98 encode and 12%/6% for Q70/Q98
+Against the previous commit's scoped-thread scheduler, 1080p improves by 39% for the
+RGBA-to-plane conversion, 22% for Q70 encode, 10% for Q98 encode and 23%/9% for Q70/Q98
 decode. The 720p gains are larger because the per-picture thread hand-off was a bigger
 share of the call.
 
