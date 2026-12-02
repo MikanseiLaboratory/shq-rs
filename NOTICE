@@ -1,0 +1,10 @@
+shq-rs
+Copyright 2026 MikanseiLaboratory
+
+This crate is an independent implementation of the SHQ intra picture format,
+written from observed bitstreams and from the published format description. It
+contains no code from any other implementation. The format's code tables are the
+format's own assignments, not a work of this project.
+
+The SHQ format and its published description are the work of their respective
+authors. This project claims no rights in the format itself.

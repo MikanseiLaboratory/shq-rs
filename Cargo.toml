@@ -1,0 +1,37 @@
+[package]
+name = "shq"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "SpeedHQ (SHQ0/2/4/7/9) intra codec, pure Rust"
+authors = ["MikanseiLaboratory"]
+readme = "README.md"
+repository = "https://github.com/MikanseiLaboratory/shq-rs"
+homepage = "https://github.com/MikanseiLaboratory/shq-rs"
+keywords = ["video", "codec", "speedhq", "shq", "intra"]
+categories = ["multimedia::video", "encoding"]
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+criterion = { version = "0.7", default-features = false, features = [
+    "cargo_bench_support",
+] }
+
+[[bench]]
+name = "codec"
+harness = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+
+# Even more aggressive local profiling builds:
+#   RUSTFLAGS="-C target-cpu=native" cargo build --profile release-fast
+[profile.release-fast]
+inherits = "release"
+lto = "fat"
+strip = "symbols"
