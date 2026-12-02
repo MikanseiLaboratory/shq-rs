@@ -50,36 +50,74 @@ assert_eq!(picture.width, width);
 
 `decode` returns a `Picture` of four `Plane`s in Y, Cb, Cr, A order; a layout without
 alpha leaves the fourth plane empty. Rows are independent, so a picture large enough to
-pay for it is decoded and encoded on several scoped threads, and the result is identical
-either way.
+pay for it is decoded and encoded on several bands; the result is identical whichever
+scheduler runs them.
+
+`picture_to_rgba` is the colour path back from planes to packed RGBA. It is the CPU
+kernel and the default. It supports the limited-range BT.709 matrix of the format
+(§2.2) and a full-range matrix, upsamples chroma by sample replication, and copies alpha
+straight through.
+
+```rust
+use shq::{ColorRange, picture_to_rgba};
+
+let rgba = picture_to_rgba(&picture, ColorRange::Limited)?;
+assert_eq!(rgba.len(), (picture.width * picture.height * 4) as usize);
+```
+
+## Feature flags
+
+| Feature | What it adds |
+|---|---|
+| `rayon` (default) | The measured-faster band scheduler; without it the crate uses `std::thread::scope` per picture and depends on `thiserror` alone. |
+| `wgpu` | `gpu::GpuColorConverter`, a WGSL compute kernel that evaluates the same integer colour matrix as `picture_to_rgba`, plus `gpu::ColorConverter` (GPU with a CPU fallback). Every result is checked byte for byte against the CPU kernel in `tests/gpu.rs`. |
+
+```sh
+cargo build                      # CPU, Rayon scheduler
+cargo build --no-default-features # CPU, thiserror only, scoped scheduler
+cargo build --features wgpu      # optional GPU colour path
+```
+
+The GPU path is optional and the CPU path remains the default. On the measuring host the
+1080p GPU conversion is slower end to end than the 24-thread CPU conversion because it
+includes the upload and the synchronous readback; see [`BENCHMARK.md`](BENCHMARK.md) for
+the table and the exact-equality evidence.
 
 ## Tests and benchmarks
 
 ```sh
 cargo test
+cargo test --all-features       # the GPU equality tests, when an adapter exists
 cargo bench --bench codec -- --warm-up-time 1 --measurement-time 1 --sample-size 10
+cargo run --release --example simd_report -- 1920 1080 80
+cargo run --release --example gpu_bench --features wgpu -- 1920 1080 80
 ```
 
 Criterion requires at least ten samples, so `--sample-size` values below 10 are rejected by
 criterion itself. `cargo bench` measures three groups on a deterministic gradient — the
 RGBA-to-plane conversion (`codec/picture`), encoding (`codec/encode`) and decoding
 (`codec/decode`) — at 1920 × 1080 for quality 70 and 98, and at 1280 × 720 for quality 70.
+`examples/simd_report.rs` prints the live kernel table (AVX2 versus scalar, per entry
+point) and times the public CPU work, including planes-to-RGBA;
+`examples/gpu_bench.rs` times CPU versus GPU for every layout and checks their bytes.
 
 ### Measured performance
 
-Mean estimate of a short run on one Windows x86-64 machine (Rust 1.99, `cargo bench`
-release profile, 1 s warm-up, 1 s measurement, 10 samples). These are indicative numbers
-from a short run, not a rigorous comparison.
+Median of 480 samples per cell on one Windows x86-64 machine (Intel Core Ultra 9 285HX,
+Rust 1.99, release profile; default Rayon scheduler), interleaved with the pre-change
+build. [`BENCHMARK.md`](BENCHMARK.md) has the method, the p10–p90 ranges, the
+scope-versus-Rayon comparison, the GPU table and the equality evidence.
 
-| Case | RGBA → planes | encode | decode |
-|------|---------------|--------|--------|
-| 1920 × 1080, Q70 | 1.78 ms | 1.56 ms | 1.18 ms |
-| 1920 × 1080, Q98 | 1.78 ms | 4.50 ms | 3.06 ms |
-| 1280 × 720, Q70 | 1.85 ms | 1.00 ms | 0.85 ms |
+| Case | RGBA → planes | encode | decode | planes → RGBA |
+|------|---------------|--------|--------|----------------|
+| 1920 × 1080, Q70 | 1.22 ms | 1.18 ms | 1.49 ms | 0.41 ms |
+| 1920 × 1080, Q98 | 1.22 ms | 4.50 ms | 3.16 ms | 0.41 ms |
+| 1280 × 720, Q70 | 0.98 ms | 0.53 ms | 0.85 ms | 0.15 ms |
 
-Throughput is reported against the RGBA frame, so the groups share one scale: 4.3 GiB/s
-for the 1080p conversion, 5.0 GiB/s encoding and 6.5 GiB/s decoding at Q70, and 1.7 GiB/s
-encoding and 2.5 GiB/s decoding at Q98.
+Against the previous commit's scoped-thread scheduler, 1080p improves by 37% for the
+RGBA-to-plane conversion, 22% for Q70 encode, 13% for Q98 encode and 12%/6% for Q70/Q98
+decode. The 720p gains are larger because the per-picture thread hand-off was a bigger
+share of the call.
 
 ## Limitations
 
@@ -93,8 +131,12 @@ encoding and 2.5 GiB/s decoding at Q98.
 ## Requirements
 
 - Rust 1.97 (edition 2024).
-- No native libraries and no FFI. SIMD kernels use `std::arch` with run-time AVX2
-  detection; every other target runs the scalar definitions.
+- The default and `--no-default-features` builds have no native libraries and no FFI.
+  SIMD kernels use `std::arch` with run-time AVX2 detection; every other target runs the
+  scalar definitions.
+- The optional `wgpu` feature adds `wgpu`, `bytemuck` and `pollster`, and therefore the
+  platform graphics stack the `wgpu` backend uses (DX12, Vulkan, Metal or GL). It is not
+  part of the default build.
 
 ## License
 

@@ -44,17 +44,25 @@
 //! - **Reserved wrapper bits.** Byte 6 bits 2–7 and byte 7 are ignored, and the
 //!   high-precision bit does not change the bitstream (§8.7, §6.5).
 
+#![warn(missing_docs)]
+
 use std::ops::Range;
 
 mod basis;
 mod bits;
 mod block;
+pub mod color;
 mod encode;
 mod error;
-mod simd;
+#[cfg(feature = "wgpu")]
+pub mod gpu;
+#[cfg(feature = "rayon")]
+mod parallel;
+pub mod simd;
 mod tables;
 mod wire;
 
+pub use color::{ColorRange, picture_to_rgba, rgba_into};
 pub use encode::{encode, picture_from_rgba};
 pub use error::Error;
 pub use wire::{Field, Layout, Sampling};
@@ -160,9 +168,10 @@ pub struct Picture {
 /// changed-region payloads (§3.7).
 ///
 /// Rows are independent — each resets its own predictors and writes its own band of
-/// every plane (§4.5, §6.4) — so a picture large enough to pay for them is decoded on
-/// several scoped threads. The returned picture is the same either way, and a small
-/// picture stays on the calling thread.
+/// every plane (§4.5, §6.4) — so a picture large enough to pay for them is decoded in
+/// several bands. The default build schedules them on the Rayon pool; without the
+/// `rayon` feature it uses one scoped thread per band. The returned picture is the same
+/// either way, and a small picture stays on the calling thread.
 pub fn decode(
     payload: &[u8],
     layout: Layout,
@@ -178,9 +187,9 @@ pub fn decode(
 /// [`decode`], with the number of row bands fixed by the caller.
 ///
 /// `bands` decides only how the work is scheduled — one band after another on the
-/// calling thread, or one band per scoped thread — never what is decoded: the rows of
-/// a picture are independent (§4.5, §6.4). The tests pass one band and many to check
-/// the sequential and threaded paths against each other.
+/// calling thread, or one task per band on the scheduler — never what is decoded: the
+/// rows of a picture are independent (§4.5, §6.4). The tests pass one band and many to
+/// check the sequential and threaded paths against each other.
 fn decode_with_band_count(
     payload: &[u8],
     layout: Layout,
@@ -392,7 +401,7 @@ struct RowChunk {
 /// The chunk size fields are validated first, because they are container structure:
 /// a bad one must not be reported before an earlier row's own decode error (§3.9). The
 /// sound rows are then decoded in `bands` contiguous bands, one after another when
-/// there is one and one per scoped thread when there are more.
+/// there is one and one task per band when there are more.
 fn decode_rows(
     payload: &[u8],
     geometry: &RowGeometry,
@@ -518,6 +527,35 @@ fn decode_bands(
         return Ok(());
     }
 
+    #[cfg(feature = "rayon")]
+    if crate::parallel::use_rayon() {
+        use rayon::prelude::*;
+
+        // The per-band plane views are disjoint, so they can be handed to the pool
+        // before any work starts.
+        let mut work: Vec<([PlaneBand<'_>; 4], &[RowChunk])> = bands
+            .iter()
+            .map(|band| {
+                let views = take_band(&mut remainders, &meta, geometry, band);
+
+                (views, &chunks[band.start as usize..band.end as usize])
+            })
+            .collect();
+        let results: Vec<Result<(), Error>> = work
+            .par_iter_mut()
+            .map(|(views, band_chunks)| {
+                decode_band(payload, geometry, quality, short_dc, views, band_chunks)
+            })
+            .collect();
+
+        // The results arrive in band order, so the first failure is the earliest row.
+        for result in results {
+            result?;
+        }
+
+        return Ok(());
+    }
+
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(bands.len());
 
@@ -525,21 +563,17 @@ fn decode_bands(
             let views = take_band(&mut remainders, &meta, geometry, band);
             let band_chunks = &chunks[band.start as usize..band.end as usize];
 
-            handles.push(scope.spawn(move || -> Result<(), Error> {
+            handles.push(scope.spawn(move || {
                 let mut views = views;
 
-                for chunk in band_chunks {
-                    decode_row(
-                        &payload[chunk.data.clone()],
-                        geometry,
-                        chunk.row,
-                        quality,
-                        short_dc,
-                        &mut views,
-                    )?;
-                }
-
-                Ok(())
+                decode_band(
+                    payload,
+                    geometry,
+                    quality,
+                    short_dc,
+                    &mut views,
+                    band_chunks,
+                )
             }));
         }
 
@@ -562,6 +596,29 @@ fn decode_bands(
             None => Ok(()),
         }
     })
+}
+
+/// Decodes one band's row chunks into its share of every plane.
+fn decode_band(
+    payload: &[u8],
+    geometry: &RowGeometry,
+    quality: u8,
+    short_dc: bool,
+    views: &mut [PlaneBand<'_>; 4],
+    band_chunks: &[RowChunk],
+) -> Result<(), Error> {
+    for chunk in band_chunks {
+        decode_row(
+            &payload[chunk.data.clone()],
+            geometry,
+            chunk.row,
+            quality,
+            short_dc,
+            views,
+        )?;
+    }
+
+    Ok(())
 }
 
 /// Borrows the next band of rows from each plane's remaining samples.

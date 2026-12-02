@@ -12,8 +12,22 @@ homepage = "https://github.com/MikanseiLaboratory/shq-rs"
 keywords = ["video", "codec", "speedhq", "shq", "intra"]
 categories = ["multimedia::video", "encoding"]
 
+[features]
+# The measured-better band scheduler (see BENCHMARK.md). On by default because it wins on
+# every codec path; `--no-default-features` is the `thiserror`-only build with the scoped
+# thread scheduler. `wgpu` turns it on as well.
+default = ["rayon"]
+rayon = ["dep:rayon"]
+# GPU planes-to-RGBA conversion. Every result is checked against the CPU kernel byte for
+# byte in `tests/gpu.rs`; the CPU path stays the default.
+wgpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster", "rayon"]
+
 [dependencies]
 thiserror = "2"
+rayon = { version = "1.11", optional = true }
+wgpu = { version = "30", optional = true, default-features = true }
+bytemuck = { version = "1", optional = true }
+pollster = { version = "0.4", optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false, features = [
@@ -23,6 +37,10 @@ criterion = { version = "0.7", default-features = false, features = [
 [[bench]]
 name = "codec"
 harness = false
+
+[[example]]
+name = "gpu_bench"
+required-features = ["wgpu"]
 
 [profile.release]
 lto = "thin"

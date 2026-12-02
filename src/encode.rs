@@ -231,31 +231,52 @@ fn encode_bands(
         return Ok(vec![encode_band(picture, quality, first)?]);
     }
 
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(bands.len());
+    #[cfg(feature = "rayon")]
+    if crate::parallel::use_rayon() {
+        use rayon::prelude::*;
 
-        for band in bands {
-            handles.push(scope.spawn(move || encode_band(picture, quality, band)));
+        crate::parallel::init();
+        let results: Vec<Result<Vec<Vec<u8>>, Error>> = bands
+            .par_iter()
+            .map(|band| encode_band(picture, quality, band))
+            .collect();
+        let mut bodies = Vec::with_capacity(results.len());
+
+        // The results arrive in band order, so the first failure is the earliest row.
+        for result in results {
+            bodies.push(result?);
         }
 
-        let mut bodies = Vec::with_capacity(bands.len());
-        let mut failure = None;
+        return Ok(bodies);
+    }
 
-        for handle in handles {
-            match handle.join() {
-                Ok(Ok(rows)) => bodies.push(rows),
-                Ok(Err(error)) => failure = failure.or(Some(error)),
-                Err(_) => {
-                    return Err(Error::Invalid("a row encoder thread panicked"));
+    {
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(bands.len());
+
+            for band in bands {
+                handles.push(scope.spawn(move || encode_band(picture, quality, band)));
+            }
+
+            let mut bodies = Vec::with_capacity(bands.len());
+            let mut failure = None;
+
+            for handle in handles {
+                match handle.join() {
+                    Ok(Ok(rows)) => bodies.push(rows),
+                    Ok(Err(error)) => failure = failure.or(Some(error)),
+                    Err(_) => {
+                        return Err(Error::Invalid("a row encoder thread panicked"));
+                    }
                 }
             }
-        }
 
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(bodies),
-        }
-    })
+            match failure {
+                Some(error) => Err(error),
+                None => Ok(bodies),
+            }
+        })
+    }
 }
 
 /// Encodes the macroblock rows of one band, in row order.
@@ -622,7 +643,7 @@ impl<'a> RowEncoder<'a> {
     /// [`Error::Invalid`] when the row's bits do not fit the chunk's 24-bit size
     /// field (§3.5).
     fn encode_row(&mut self, row: u32) -> Result<Vec<u8>, Error> {
-        let mut writer = BitWriter::new();
+        let mut writer = BitWriter::with_capacity(self.columns as usize * 96);
 
         // §4.5: all four predictors are reset at the start of every macroblock row.
         self.predictors = [PREDICTOR_INITIAL; 4];
@@ -1082,8 +1103,6 @@ fn write_dc_difference(writer: &mut BitWriter, plane: usize, difference: i32) ->
         "the DC size table has no code for this size (§5.2)",
     ))?;
 
-    writer.write_word(*code);
-
     // §4.6: a positive difference keeps its top bit set and a negative one is shifted down
     // by `2^sz − 1`, so its top bit is zero.
     let field = if difference < 0 {
@@ -1092,7 +1111,13 @@ fn write_dc_difference(writer: &mut BitWriter, plane: usize, difference: i32) ->
         magnitude
     };
 
-    writer.write_bits(field, size);
+    // The code and the field go into one reservoir append: the field sits directly above
+    // the code word's last bit, which is the byte sequence the two separate writes would
+    // produce.
+    writer.write_bits(
+        u32::from(code.bits) | (field << code.length),
+        u32::from(code.length) + size,
+    );
 
     Ok(())
 }
@@ -1125,15 +1150,21 @@ fn write_ac_symbol(writer: &mut BitWriter, run: usize, level: i32) {
     let magnitude = level.unsigned_abs();
 
     if let Some(code) = ac_code(run, magnitude) {
-        writer.write_word(code);
-        // §5.4: a sign bit follows every table entry, 1 = negative.
-        writer.write_bit(level < 0);
+        // §5.4: a sign bit follows every table entry, 1 = negative. One append instead of
+        // two keeps the same bits and halves the calls into the reservoir.
+        writer.write_bits(
+            u32::from(code.bits) | (u32::from(level < 0) << code.length),
+            u32::from(code.length) + 1,
+        );
     } else {
         // §5.3: the escape code, then a 6-bit run and a 12-bit `level + 2048`, both least
-        // significant bit first. The sign travels inside the 12-bit field.
-        writer.write_word(ESCAPE);
-        writer.write_bits(run as u32, 6);
-        writer.write_bits((level + 2048) as u32, 12);
+        // significant bit first. The sign travels inside the 12-bit field, and the three
+        // fields are contiguous in the reservoir, so one append writes all 24 bits.
+        let bits = u32::from(ESCAPE.bits)
+            | ((run as u32) << ESCAPE.length)
+            | (((level + 2048) as u32) << (ESCAPE.length + 6));
+
+        writer.write_bits(bits, u32::from(ESCAPE.length) + 6 + 12);
     }
 }
 
@@ -1268,10 +1299,16 @@ struct BitWriter {
 }
 
 impl BitWriter {
-    /// Creates an empty writer.
-    const fn new() -> Self {
+    /// Creates an empty writer; the tests use it, the encoder always reserves room.
+    #[cfg(test)]
+    fn new() -> Self {
+        Self::with_capacity(0)
+    }
+
+    /// Creates an empty writer with room for `capacity` bytes.
+    fn with_capacity(capacity: usize) -> Self {
         Self {
-            bytes: Vec::new(),
+            bytes: Vec::with_capacity(capacity),
             reservoir: 0,
             used: 0,
         }
@@ -1389,15 +1426,11 @@ fn fill_planes(
     }
 
     if bands <= 1 {
-        for band in jobs {
+        for band in &mut jobs {
             fill_band(band, &source);
         }
     } else {
-        std::thread::scope(|scope| {
-            for band in jobs {
-                scope.spawn(move || fill_band(band, &source));
-            }
-        });
+        fill_bands(jobs, &source);
     }
 
     // §6.4: the rows past the visible height repeat the last visible row.
@@ -1408,6 +1441,33 @@ fn fill_planes(
 
         replicate_rows(&mut plane.data, stride, visible_rows, rows);
     }
+}
+
+/// Runs the colour-conversion bands on the smaller colour pool, or on scopes.
+///
+/// The conversion is memory-bound, so the full-width Rayon pool is slower than a few
+/// workers on this workload (see [`crate::parallel::color_pool`]). This keeps the measured
+/// better scheduler for it while the codec itself uses the full pool.
+#[cfg_attr(not(feature = "rayon"), allow(unused_mut))]
+fn fill_bands(mut jobs: Vec<RowBand<'_>>, source: &FillSource<'_>) {
+    #[cfg(feature = "rayon")]
+    if crate::parallel::use_rayon() {
+        use rayon::prelude::*;
+
+        if let Some(pool) = crate::parallel::color_pool() {
+            pool.install(|| {
+                jobs.par_iter_mut().for_each(|band| fill_band(band, source));
+            });
+
+            return;
+        }
+    }
+
+    std::thread::scope(|scope| {
+        for mut band in jobs {
+            scope.spawn(move || fill_band(&mut band, source));
+        }
+    });
 }
 
 /// What every band worker needs to know about the picture it fills (§2.2).
@@ -1445,8 +1505,8 @@ struct RowBand<'a> {
 }
 
 /// Fills one band of one plane.
-fn fill_band(band: RowBand<'_>, source: &FillSource<'_>) {
-    let data = band.data;
+fn fill_band(band: &mut RowBand<'_>, source: &FillSource<'_>) {
+    let data = &mut *band.data;
     let stride = band.stride;
     let first = band.first;
     let count = band.count;
