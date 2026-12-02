@@ -5,22 +5,15 @@
 //! Every other target, and every CPU that does not report AVX2, runs the scalar
 //! definition instead.
 
-use std::sync::OnceLock;
-
 /// Whether this CPU reports AVX2.
 ///
-/// The probe runs once per process. On a target that carries no AVX2 kernel the
-/// answer is always `false`, so the scalar path is taken.
+/// The probe runs once per process. The function, like the kernels that call it, only
+/// exists on x86-64; every other target takes the scalar path unconditionally.
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn avx2_available() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        static AVX2: OnceLock<bool> = OnceLock::new();
+    use std::sync::OnceLock;
 
-        *AVX2.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
-    }
+    static AVX2: OnceLock<bool> = OnceLock::new();
 
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
+    *AVX2.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
 }

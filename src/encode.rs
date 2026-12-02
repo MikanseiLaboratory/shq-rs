@@ -1480,6 +1480,7 @@ fn fill_luma_rows(
     for offset in 0..count {
         let start = (first + offset) * visible_width * 4;
         let target = &mut data[offset * stride..offset * stride + stride];
+        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
         let mut done = 0;
 
         #[cfg(target_arch = "x86_64")]
@@ -1517,6 +1518,7 @@ fn fill_alpha_rows(
     for offset in 0..count {
         let start = (first + offset) * visible_width * 4;
         let target = &mut data[offset * stride..offset * stride + stride];
+        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
         let mut done = 0;
 
         #[cfg(target_arch = "x86_64")]
@@ -1639,13 +1641,17 @@ fn fill_chroma_rows(
     // A group of four chroma samples covers eight source columns, so only the groups
     // whose whole footprint is inside the visible picture are vectorised; the scalar loop
     // repeats the nearest sample at the right edge, as §2.2 says.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
     let groups = (source_width / 8).min(visible_width / 4);
 
     for offset in 0..count {
         let line = (first + offset) * step_y;
+        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
         let upper = line.min(source_height - 1);
+        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
         let lower = (line + step_y - 1).min(source_height - 1);
         let target = &mut data[offset * stride..offset * stride + stride];
+        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
         let mut done = 0;
 
         #[cfg(target_arch = "x86_64")]
